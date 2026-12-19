@@ -225,4 +225,16 @@
     <string name="ing_cottage">Raejuusto, rasvaton</string>
     <string name="ing_cucumber">Kurkku</string>
     <string name="ing_banana">Banaani</string>
+    <string name="backup">Varmuuskopio</string>
+    <string name="backup_desc">Tallenna kaikki treenit, ohjelmat, ruokakirjaukset ja asetukset tiedostoon, esim. Google Driveen. Palauta se uudessa puhelimessa.</string>
+    <string name="backup_save">Tallenna</string>
+    <string name="backup_restore">Palauta</string>
+    <string name="backup_saved">Varmuuskopio tallennettu</string>
+    <string name="backup_restore_title">Palautetaanko varmuuskopio?</string>
+    <string name="backup_restore_warning">Kaikki tämän puhelimen nykyiset tiedot korvataan varmuuskopiolla. Sovellus käynnistyy uudelleen palautuksen jälkeen.</string>
+    <string name="backup_restore_confirm">Korvaa ja palauta</string>
+    <string name="backup_err_not_backup">Tiedosto ei ole Treenipäiväkirjan varmuuskopio.</string>
+    <string name="backup_err_newer">Varmuuskopio on uudemmasta sovellusversiosta. Päivitä sovellus ensin.</string>
+    <string name="backup_err_corrupt">Varmuuskopiotiedosto on vioittunut.</string>
+    <string name="backup_err_io">Tiedoston lukeminen tai kirjoittaminen epäonnistui.</string>
 </resources>

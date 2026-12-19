@@ -225,4 +225,16 @@
     <string name="ing_cottage">Cottage cheese, fat-free</string>
     <string name="ing_cucumber">Cucumber</string>
     <string name="ing_banana">Banana</string>
+    <string name="backup">Backup</string>
+    <string name="backup_desc">Save all workouts, programs, food logs and settings to a file, e.g. Google Drive. Restore it on your new phone.</string>
+    <string name="backup_save">Save</string>
+    <string name="backup_restore">Restore</string>
+    <string name="backup_saved">Backup saved</string>
+    <string name="backup_restore_title">Restore backup?</string>
+    <string name="backup_restore_warning">All current data on this phone will be replaced with the backup. The app restarts after restoring.</string>
+    <string name="backup_restore_confirm">Replace and restore</string>
+    <string name="backup_err_not_backup">This file is not a Treenipäiväkirja backup.</string>
+    <string name="backup_err_newer">The backup is from a newer app version. Update the app first.</string>
+    <string name="backup_err_corrupt">The backup file is damaged.</string>
+    <string name="backup_err_io">Reading or writing the file failed.</string>
 </resources>

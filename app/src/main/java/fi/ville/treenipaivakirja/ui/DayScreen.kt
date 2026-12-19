@@ -108,6 +108,10 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.TextStyle as DayNameStyle
+import fi.ville.treenipaivakirja.Backup
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
+import android.widget.Toast
 
 /** Lisäysdialogin esitäytöt (paino valitussa yksikössä). lockName = sarja olemassa olevaan liikkeeseen. */
 data class AddPrefill(
@@ -348,7 +352,7 @@ private fun SettingsDialog(
         containerColor = CardBg,
         title = { Text(stringResource(R.string.settings), fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(stringResource(R.string.weight_unit), color = Color.White, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     WeightUnit.entries.forEach { u ->
@@ -376,6 +380,8 @@ private fun SettingsDialog(
                     }) { Text(stringResource(R.string.change_language), color = Color.White) }
                 }
                 Spacer(Modifier.height(6.dp))
+                BackupSection()
+                Spacer(Modifier.height(6.dp))
                 UpdateSection(update, onCheckUpdates)
                 HorizontalDivider(color = CardBg2, modifier = Modifier.padding(top = 8.dp))
                 val version = remember {
@@ -396,6 +402,74 @@ private fun SettingsDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.done)) } }
     )
+}
+
+@Composable
+private fun BackupSection() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var confirmRestore by remember { mutableStateOf<Uri?>(null) }
+
+    fun toast(res: Int) = Toast.makeText(context, res, Toast.LENGTH_LONG).show()
+    fun errorText(r: Backup.Reason) = when (r) {
+        Backup.Reason.NOT_A_BACKUP -> R.string.backup_err_not_backup
+        Backup.Reason.NEWER_VERSION -> R.string.backup_err_newer
+        Backup.Reason.CORRUPT -> R.string.backup_err_corrupt
+        Backup.Reason.IO -> R.string.backup_err_io
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) scope.launch {
+            busy = true
+            when (val r = Backup.export(context, uri)) {
+                Backup.Result.Ok -> toast(R.string.backup_saved)
+                is Backup.Result.Error -> toast(errorText(r.reason))
+            }
+            busy = false
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) confirmRestore = uri
+    }
+
+    Text(stringResource(R.string.backup), color = Color.White, fontWeight = FontWeight.SemiBold)
+    Text(stringResource(R.string.backup_desc), color = Muted, fontSize = 13.sp)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(
+            enabled = !busy,
+            onClick = { exportLauncher.launch("treenipaivakirja-${LocalDate.now()}.zip") }
+        ) { Text(stringResource(R.string.backup_save), color = Color.White) }
+        OutlinedButton(
+            enabled = !busy,
+            onClick = { importLauncher.launch(arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed")) }
+        ) { Text(stringResource(R.string.backup_restore), color = Color.White) }
+    }
+
+    confirmRestore?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { confirmRestore = null },
+            containerColor = CardBg,
+            title = { Text(stringResource(R.string.backup_restore_title), fontWeight = FontWeight.Bold) },
+            text = { Text(stringResource(R.string.backup_restore_warning)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmRestore = null
+                        scope.launch {
+                            busy = true
+                            // Onnistuessa sovellus käynnistyy uudelleen eikä tähän palata
+                            val r = Backup.restore(context, uri)
+                            if (r is Backup.Result.Error) toast(errorText(r.reason))
+                            busy = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text(stringResource(R.string.backup_restore_confirm), fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRestore = null }) { Text(stringResource(R.string.cancel)) } }
+        )
+    }
 }
 
 @Composable

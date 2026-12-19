@@ -323,14 +323,23 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
 
 @Database(
     entities = [Exercise::class, WorkoutSet::class, Template::class, TemplateExercise::class, DayExercise::class, FoodEntry::class, CustomFood::class],
-    version = 5,
+    version = AppDatabase.VERSION,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): WorkoutDao
 
     companion object {
+        /** Nykyinen skeemaversio. Nosta tätä ja lisää migraatio, kun tauluja muutetaan. */
+        const val VERSION = 5
+
         @Volatile private var instance: AppDatabase? = null
+
+        /** Sulkee tietokannan (varmuuskopion palautusta varten). */
+        fun close() = synchronized(this) {
+            instance?.close()
+            instance = null
+        }
 
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
