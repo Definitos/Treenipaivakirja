@@ -49,6 +49,14 @@ data class WorkoutSet(
     @ColumnInfo(defaultValue = "0") val warmup: Boolean = false
 )
 
+/** Päivän treenikerta: aloitus- ja lopetusaika (kokonaiskestoa varten). */
+@Entity(tableName = "workouts")
+data class Workout(
+    @PrimaryKey val epochDay: Long,
+    val startedAt: Long,
+    val endedAt: Long? = null
+)
+
 /** Liikkeen paras tulos ennen annettua päivää (ennätysten tunnistukseen). */
 data class ExerciseBest(val exerciseId: Long, val maxWeight: Double, val maxE1rm: Double)
 
@@ -185,6 +193,19 @@ interface WorkoutDao {
     )
     fun previousSessions(day: Long): Flow<List<WorkoutSet>>
 
+    // ----- Treenikerta (kesto) -----
+    @Query("SELECT * FROM workouts WHERE epochDay = :day")
+    fun workout(day: Long): Flow<Workout?>
+
+    @Query("SELECT * FROM workouts WHERE epochDay = :day")
+    suspend fun workoutOnce(day: Long): Workout?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertWorkout(w: Workout)
+
+    @Query("UPDATE workouts SET endedAt = :endedAt WHERE epochDay = :day")
+    suspend fun setWorkoutEnded(day: Long, endedAt: Long?)
+
     // ----- Päivän liikkeet -----
     @Query("SELECT * FROM day_exercises WHERE epochDay = :day ORDER BY position, id")
     fun dayExercises(day: Long): Flow<List<DayExercise>>
@@ -279,6 +300,8 @@ object Schema2 {
  * CI tarkistaa, että nämä vastaavat Roomia (ja siten että ALTER-lauseet tuottavat oikean skeeman).
  */
 object SchemaCheck {
+    const val WORKOUTS_V7 =
+        "CREATE TABLE IF NOT EXISTS `workouts` (`epochDay` INTEGER NOT NULL, `startedAt` INTEGER NOT NULL, `endedAt` INTEGER, PRIMARY KEY(`epochDay`))"
     const val SETS_V6 =
         "CREATE TABLE IF NOT EXISTS `sets` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `exerciseId` INTEGER NOT NULL, `epochDay` INTEGER NOT NULL, `reps` INTEGER NOT NULL, `weight` REAL NOT NULL, `createdAt` INTEGER NOT NULL, `warmup` INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(`exerciseId`) REFERENCES `exercises`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
     const val FOOD_ENTRIES_V5 =
@@ -295,6 +318,13 @@ object SchemaCheck {
         "CREATE TABLE IF NOT EXISTS `template_exercises` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `templateId` INTEGER NOT NULL, `exerciseId` INTEGER NOT NULL, `position` INTEGER NOT NULL, `targetSets` INTEGER NOT NULL, `targetReps` INTEGER NOT NULL, `targetRepsMax` INTEGER NOT NULL DEFAULT 0, `toFailure` INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(`templateId`) REFERENCES `templates`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , FOREIGN KEY(`exerciseId`) REFERENCES `exercises`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
     const val DAY_EXERCISES_V4 =
         "CREATE TABLE IF NOT EXISTS `day_exercises` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `epochDay` INTEGER NOT NULL, `exerciseId` INTEGER NOT NULL, `position` INTEGER NOT NULL, `targetSets` INTEGER NOT NULL, `targetReps` INTEGER NOT NULL, `targetRepsMax` INTEGER NOT NULL DEFAULT 0, `toFailure` INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(`exerciseId`) REFERENCES `exercises`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+}
+
+/** v6 -> v7: treenikerran aloitus- ja lopetusaika. */
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(SchemaCheck.WORKOUTS_V7)
+    }
 }
 
 /** v5 -> v6: lämmittelysarjat. */
@@ -350,7 +380,7 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
 }
 
 @Database(
-    entities = [Exercise::class, WorkoutSet::class, Template::class, TemplateExercise::class, DayExercise::class, FoodEntry::class, CustomFood::class],
+    entities = [Exercise::class, WorkoutSet::class, Template::class, TemplateExercise::class, DayExercise::class, FoodEntry::class, CustomFood::class, Workout::class],
     version = AppDatabase.VERSION,
     exportSchema = false
 )
@@ -359,7 +389,7 @@ abstract class AppDatabase : RoomDatabase() {
 
     companion object {
         /** Nykyinen skeemaversio. Nosta tätä ja lisää migraatio, kun tauluja muutetaan. */
-        const val VERSION = 6
+        const val VERSION = 7
 
         @Volatile private var instance: AppDatabase? = null
 
@@ -375,7 +405,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "treenit.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build().also { instance = it }
             }
     }
 }

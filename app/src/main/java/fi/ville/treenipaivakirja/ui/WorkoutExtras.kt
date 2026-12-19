@@ -57,6 +57,7 @@ import fi.ville.treenipaivakirja.ExerciseGroup
 import fi.ville.treenipaivakirja.PrKind
 import fi.ville.treenipaivakirja.R
 import fi.ville.treenipaivakirja.RestTimer
+import fi.ville.treenipaivakirja.data.Workout
 import fi.ville.treenipaivakirja.epley
 import kotlinx.coroutines.delay
 import java.time.LocalDate
@@ -158,12 +159,30 @@ data class WorkoutSummary(
     val prCount: Int
 )
 
-fun summarize(groups: List<ExerciseGroup>): WorkoutSummary {
+/**
+ * Treenin kokonaiskesto: aloituksesta (Aloita treeni tai ensimmäinen sarja) lopetukseen
+ * (Lopeta treeni). Käynnissä olevalle tämän päivän treenille kesto tähän hetkeen asti.
+ * Vanhoille päiville ilman kelloa: ensimmäisestä sarjasta viimeiseen.
+ */
+fun workoutDuration(w: Workout?, groups: List<ExerciseGroup>, isToday: Boolean, now: Long): Long? {
+    val times = groups.flatMap { it.sets }.map { it.createdAt }
+    if (w != null) {
+        val end = w.endedAt ?: if (isToday) now else (times.maxOrNull() ?: w.startedAt)
+        return (end - w.startedAt).coerceAtLeast(0)
+    }
+    return if (times.size >= 2) times.max() - times.min() else null
+}
+
+fun formatDuration(ms: Long): String {
+    val totalMin = ms / 60_000
+    return if (totalMin >= 60) "%d:%02d h".format(totalMin / 60, totalMin % 60) else "$totalMin min"
+}
+
+fun summarize(groups: List<ExerciseGroup>, durationMs: Long?): WorkoutSummary {
     val all = groups.flatMap { it.sets }
     val work = groups.flatMap { it.working }
-    val duration = if (all.size >= 2) all.maxOf { it.createdAt } - all.minOf { it.createdAt } else null
     return WorkoutSummary(
-        durationMs = duration?.takeIf { it >= 60_000 },
+        durationMs = durationMs?.takeIf { it >= 60_000 },
         exercises = groups.count { it.sets.isNotEmpty() },
         sets = work.size,
         warmups = all.size - work.size,
@@ -173,16 +192,13 @@ fun summarize(groups: List<ExerciseGroup>): WorkoutSummary {
     )
 }
 
-private fun durationText(ms: Long): String {
-    val min = ms / 60_000
-    return if (min >= 60) "%d h %02d min".format(min / 60, min % 60) else "$min min"
-}
+private fun durationText(ms: Long): String = formatDuration(ms)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun WorkoutSummarySheet(day: LocalDate, groups: List<ExerciseGroup>, onDismiss: () -> Unit) {
+fun WorkoutSummarySheet(day: LocalDate, groups: List<ExerciseGroup>, durationMs: Long?, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val sum = remember(groups) { summarize(groups) }
+    val sum = remember(groups, durationMs) { summarize(groups, durationMs) }
     val done = groups.filter { it.working.isNotEmpty() }
     val failShort = stringResource(R.string.failure_short)
     val unit = LocalUnit.current

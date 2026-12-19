@@ -112,6 +112,9 @@ import fi.ville.treenipaivakirja.Backup
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import android.widget.Toast
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -154,6 +157,19 @@ fun DayScreen(vm: WorkoutViewModel, snackbar: SnackbarHostState) {
     val scope = rememberCoroutineScope()
     val restSeconds by vm.restSeconds.collectAsStateWithLifecycle()
     val timerRunning by RestTimer.endAt.collectAsStateWithLifecycle()
+    val workout by vm.workout.collectAsStateWithLifecycle()
+    val isToday = day == LocalDate.now()
+    val ongoing = isToday && workout != null && workout?.endedAt == null
+
+    // Treenikello: päivittyy kerran sekunnissa, kun treeni on käynnissä
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(ongoing) {
+        while (ongoing) {
+            now = System.currentTimeMillis()
+            delay(1_000)
+        }
+    }
+    val durationMs = workoutDuration(workout, groups, isToday, now)
 
     // Ilmoituslupa (Android 13+) pyydetään kerran, kun lepoajastin käynnistyy ensimmäisen kerran
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -195,7 +211,21 @@ fun DayScreen(vm: WorkoutViewModel, snackbar: SnackbarHostState) {
                 )
             }
             item { WeekStrip(day, trainingDays) { vm.selectedDay.value = it } }
-            item { SummaryCard(groups, onClick = { showSummary = true }) }
+            item { SummaryCard(groups, durationMs, ongoing, onClick = { showSummary = true }) }
+            if (isToday && workout == null && groups.none { it.sets.isNotEmpty() }) {
+                item {
+                    Button(
+                        onClick = { vm.startWorkout() },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Lime, contentColor = Color.Black),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.start_workout), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(
@@ -249,6 +279,7 @@ fun DayScreen(vm: WorkoutViewModel, snackbar: SnackbarHostState) {
                     Button(
                         onClick = {
                             RestTimer.stop(context)
+                            vm.finishWorkout()
                             showSummary = true
                         },
                         shape = RoundedCornerShape(14.dp),
@@ -257,7 +288,10 @@ fun DayScreen(vm: WorkoutViewModel, snackbar: SnackbarHostState) {
                     ) {
                         Icon(Icons.Filled.Flag, null, tint = Lime, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.finish_workout), fontWeight = FontWeight.Bold)
+                        Text(
+                            stringResource(if (ongoing || (isToday && workout == null)) R.string.finish_workout else R.string.summary_title),
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
@@ -283,7 +317,7 @@ fun DayScreen(vm: WorkoutViewModel, snackbar: SnackbarHostState) {
     }
 
     if (showSummary) {
-        WorkoutSummarySheet(day = day, groups = groups, onDismiss = { showSummary = false })
+        WorkoutSummarySheet(day = day, groups = groups, durationMs = durationMs, onDismiss = { showSummary = false })
     }
 
     dialog?.let { prefill ->
@@ -681,7 +715,7 @@ private fun WeekStrip(day: LocalDate, trainingDays: Set<Long>, onSelect: (LocalD
 }
 
 @Composable
-private fun SummaryCard(groups: List<ExerciseGroup>, onClick: () -> Unit) {
+private fun SummaryCard(groups: List<ExerciseGroup>, durationMs: Long?, ongoing: Boolean, onClick: () -> Unit) {
     val setCount = groups.sumOf { it.working.size }
     val volumeKg = groups.sumOf { g -> g.working.sumOf { it.weight * it.reps } }
     val shape = RoundedCornerShape(22.dp)
@@ -694,10 +728,21 @@ private fun SummaryCard(groups: List<ExerciseGroup>, onClick: () -> Unit) {
             .clickable(enabled = setCount > 0, onClickLabel = stringResource(R.string.summary_title), onClick = onClick)
             .padding(vertical = 18.dp)
     ) {
+        BigStat(
+            stringResource(if (ongoing) R.string.duration_running else R.string.duration),
+            durationMs?.let { if (ongoing) clock(it) else formatDuration(it) } ?: "–",
+            Modifier.weight(1f)
+        )
         BigStat(stringResource(R.string.exercises), groups.size.toString(), Modifier.weight(1f))
         BigStat(stringResource(R.string.sets), setCount.toString(), Modifier.weight(1f))
         BigStat(stringResource(R.string.volume), wt(volumeKg), Modifier.weight(1f))
     }
+}
+
+/** Käynnissä oleva kello: 12:05 tai 1:02:05. */
+private fun clock(ms: Long): String {
+    val t = ms / 1000
+    return if (t >= 3600) "%d:%02d:%02d".format(t / 3600, t / 60 % 60, t % 60) else "%d:%02d".format(t / 60, t % 60)
 }
 
 @Composable

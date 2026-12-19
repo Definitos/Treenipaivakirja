@@ -264,4 +264,6 @@
     <string name="new_records">Uudet ennätykset</string>
     <string name="best_set">Paras %1$s × %2$s</string>
     <string name="share">Jaa</string>
+    <string name="start_workout">Aloita treeni</string>
+    <string name="duration_running">Treeniaika</string>
 </resources>

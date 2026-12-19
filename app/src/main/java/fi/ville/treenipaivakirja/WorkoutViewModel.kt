@@ -14,6 +14,7 @@ import fi.ville.treenipaivakirja.data.Exercise
 import fi.ville.treenipaivakirja.data.ExerciseBest
 import fi.ville.treenipaivakirja.data.Template
 import fi.ville.treenipaivakirja.data.TemplateExercise
+import fi.ville.treenipaivakirja.data.Workout
 import fi.ville.treenipaivakirja.data.WorkoutSet
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -213,6 +214,36 @@ class WorkoutViewModel(app: Application) : AndroidViewModel(app) {
             }
         }.state(emptyList())
 
+    // ---------- Treenikerran kesto ----------
+    val workout: StateFlow<Workout?> =
+        selectedDay.flatMapLatest { dao.workout(it.toEpochDay()) }.state(null)
+
+    /** Käynnistää treenikellon valitulle päivälle (jos ei jo käynnissä). */
+    fun startWorkout() = viewModelScope.launch { ensureStarted(selectedDay.value.toEpochDay()) }
+
+    /** Lopettaa treenin: lopetusaika talteen. */
+    fun finishWorkout() = viewModelScope.launch {
+        val day = selectedDay.value.toEpochDay()
+        if (day != LocalDate.now().toEpochDay()) return@launch // vanhan päivän kestoa ei muuteta
+        val w = dao.workoutOnce(day)
+        if (w == null) {
+            // Vanha päivä ilman kelloa: aloitus = ensimmäinen sarja
+            val first = dayGroups.value.flatMap { it.sets }.minOfOrNull { it.createdAt } ?: return@launch
+            dao.insertWorkout(Workout(day, first, System.currentTimeMillis()))
+        } else if (w.endedAt == null) {
+            dao.setWorkoutEnded(day, System.currentTimeMillis())
+        }
+    }
+
+    /** Kello käyntiin ensimmäisestä sarjasta; jos treeni oli jo lopetettu, sarjan kirjaus jatkaa sitä. */
+    private suspend fun ensureStarted(day: Long) {
+        val w = dao.workoutOnce(day)
+        when {
+            w == null -> dao.insertWorkout(Workout(day, System.currentTimeMillis()))
+            w.endedAt != null -> dao.setWorkoutEnded(day, null)
+        }
+    }
+
     private suspend fun exerciseId(name: String): Long {
         val clean = name.trim()
         return dao.findExercise(clean)?.id ?: dao.insertExercise(Exercise(name = clean))
@@ -224,6 +255,7 @@ class WorkoutViewModel(app: Application) : AndroidViewModel(app) {
             db.withTransaction {
                 val exId = exerciseId(name)
                 val day = selectedDay.value.toEpochDay()
+                if (day == LocalDate.now().toEpochDay()) ensureStarted(day)
                 // Varmista, että liike on päivän listalla (IGNORE jos jo on)
                 dao.insertDayExercises(
                     listOf(DayExercise(epochDay = day, exerciseId = exId, position = dao.maxDayPosition(day) + 1, targetSets = 0, targetReps = 0))
@@ -243,6 +275,8 @@ class WorkoutViewModel(app: Application) : AndroidViewModel(app) {
     fun logSet(exerciseId: Long, reps: Int, weightKg: Double, warmup: Boolean = false) {
         if (reps < 0 || weightKg < 0) return
         viewModelScope.launch {
+            val day = selectedDay.value.toEpochDay()
+            if (day == LocalDate.now().toEpochDay()) ensureStarted(day)
             val id = dao.insertSet(
                 WorkoutSet(exerciseId = exerciseId, epochDay = selectedDay.value.toEpochDay(), reps = reps, weight = weightKg, warmup = warmup)
             )

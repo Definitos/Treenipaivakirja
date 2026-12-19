@@ -264,4 +264,6 @@
     <string name="new_records">New records</string>
     <string name="best_set">Best %1$s × %2$s</string>
     <string name="share">Share</string>
+    <string name="start_workout">Start workout</string>
+    <string name="duration_running">Workout time</string>
 </resources>
