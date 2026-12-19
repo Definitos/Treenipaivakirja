@@ -4,6 +4,11 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -53,6 +58,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TreeniApp(vm: WorkoutViewModel = viewModel(), nvm: NutritionViewModel = viewModel()) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -84,7 +90,8 @@ fun TreeniApp(vm: WorkoutViewModel = viewModel(), nvm: NutritionViewModel = view
         containerColor = Bg,
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            NavigationBar(containerColor = CardBg, tonalElevation = 0.dp) {
+            // Piilotetaan näppäimistön ollessa auki, jotta kirjoitettava rivi mahtuu näkyviin
+            if (!WindowInsets.isImeVisible) NavigationBar(containerColor = CardBg, tonalElevation = 0.dp) {
                 NavigationBarItem(
                     selected = tab == 0, onClick = { tab = 0 },
                     icon = { Icon(Icons.Filled.FitnessCenter, contentDescription = null) },
@@ -108,7 +115,15 @@ fun TreeniApp(vm: WorkoutViewModel = viewModel(), nvm: NutritionViewModel = view
             }
         }
     ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
+        // enableEdgeToEdge ohittaa adjustResizen: näppäimistön tila lisätään itse (imePadding),
+        // jolloin lista kutistuu ja aktiivinen kenttä vierittyy näppäimistön yläpuolelle
+        Box(
+            Modifier
+                .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding()
+                .fillMaxSize()
+        ) {
             when (tab) {
                 0 -> DayScreen(vm, snackbar)
                 1 -> TemplatesScreen(vm)

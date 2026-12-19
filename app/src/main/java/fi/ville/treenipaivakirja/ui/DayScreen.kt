@@ -112,6 +112,8 @@ import fi.ville.treenipaivakirja.Backup
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import android.widget.Toast
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.WindowInsets
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.material.icons.filled.PlayArrow
@@ -137,7 +139,7 @@ data class AddPrefill(
     val count: Int = 1
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun DayScreen(vm: WorkoutViewModel, snackbar: SnackbarHostState) {
     val day by vm.selectedDay.collectAsStateWithLifecycle()
@@ -303,7 +305,8 @@ fun DayScreen(vm: WorkoutViewModel, snackbar: SnackbarHostState) {
                 .padding(16.dp)
         )
 
-        ExtendedFloatingActionButton(
+        // Näppäimistön ollessa auki lisäyspainike peittäisi kirjoitettavan rivin
+        if (!WindowInsets.isImeVisible) ExtendedFloatingActionButton(
             onClick = { dialog = AddPrefill() },
             containerColor = Lime,
             contentColor = Color.Black,
