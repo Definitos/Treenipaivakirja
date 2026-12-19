@@ -112,6 +112,18 @@ import fi.ville.treenipaivakirja.Backup
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import android.widget.Toast
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.filled.Flag
+import fi.ville.treenipaivakirja.RestTimer
+import androidx.core.content.ContextCompat
+import android.content.pm.PackageManager
+import android.Manifest
+import fi.ville.treenipaivakirja.PrKind
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material.icons.filled.EmojiEvents
 
 /** Lisäysdialogin esitäytöt (paino valitussa yksikössä). lockName = sarja olemassa olevaan liikkeeseen. */
 data class AddPrefill(
@@ -138,12 +150,38 @@ fun DayScreen(vm: WorkoutViewModel, snackbar: SnackbarHostState) {
     var showTemplates by remember { mutableStateOf(false) }
     var showSaveTemplate by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showSummary by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val restSeconds by vm.restSeconds.collectAsStateWithLifecycle()
+    val timerRunning by RestTimer.endAt.collectAsStateWithLifecycle()
+
+    // Ilmoituslupa (Android 13+) pyydetään kerran, kun lepoajastin käynnistyy ensimmäisen kerran
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    fun startRest() {
+        if (restSeconds <= 0) return
+        if (Build.VERSION.SDK_INT >= 33 && !vm.notificationAsked &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            vm.notificationAsked = true
+            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        RestTimer.start(context, restSeconds)
+    }
+
+    // Ennätysilmoitus heti kuittauksen jälkeen
+    LaunchedEffect(Unit) {
+        vm.prEvents.collect { e ->
+            val what = context.getString(if (e.kind == PrKind.WEIGHT) R.string.pr_weight else R.string.pr_e1rm)
+            snackbar.showSnackbar(
+                context.getString(R.string.pr_snackbar, e.exercise, "${num(unit.fromKg(e.weight))} ${unit.label} × ${e.reps}", what)
+            )
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 100.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = if (timerRunning != null) 190.dp else 100.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
@@ -157,7 +195,7 @@ fun DayScreen(vm: WorkoutViewModel, snackbar: SnackbarHostState) {
                 )
             }
             item { WeekStrip(day, trainingDays) { vm.selectedDay.value = it } }
-            item { SummaryCard(groups) }
+            item { SummaryCard(groups, onClick = { showSummary = true }) }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(
@@ -186,7 +224,10 @@ fun DayScreen(vm: WorkoutViewModel, snackbar: SnackbarHostState) {
             items(groups, key = { it.exercise.id }) { g ->
                 ExerciseCard(
                     group = g,
-                    onLog = { reps, kg -> vm.logSet(g.exercise.id, reps, kg) },
+                    onLog = { reps, kg, warmup ->
+                        vm.logSet(g.exercise.id, reps, kg, warmup)
+                        startRest()
+                    },
                     onUpdate = vm::updateSet,
                     onNote = { vm.setNote(g.exercise.id, it) },
                     onRemove = { vm.removeExerciseFromDay(g.exercise.id) },
@@ -203,7 +244,30 @@ fun DayScreen(vm: WorkoutViewModel, snackbar: SnackbarHostState) {
                     }
                 )
             }
+            if (groups.any { it.working.isNotEmpty() }) {
+                item {
+                    Button(
+                        onClick = {
+                            RestTimer.stop(context)
+                            showSummary = true
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = CardBg2, contentColor = Color.White),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Filled.Flag, null, tint = Lime, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.finish_workout), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
         }
+
+        RestTimerBar(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .padding(16.dp)
+        )
 
         ExtendedFloatingActionButton(
             onClick = { dialog = AddPrefill() },
@@ -214,8 +278,12 @@ fun DayScreen(vm: WorkoutViewModel, snackbar: SnackbarHostState) {
             text = { Text(stringResource(R.string.add_exercise), fontWeight = FontWeight.Bold) },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(16.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = if (timerRunning != null) 104.dp else 16.dp)
         )
+    }
+
+    if (showSummary) {
+        WorkoutSummarySheet(day = day, groups = groups, onDismiss = { showSummary = false })
     }
 
     dialog?.let { prefill ->
@@ -311,6 +379,8 @@ fun DayScreen(vm: WorkoutViewModel, snackbar: SnackbarHostState) {
         SettingsDialog(
             unit = unit,
             onUnit = vm::setUnit,
+            restSeconds = restSeconds,
+            onRest = vm::setRestSeconds,
             update = update,
             onCheckUpdates = { vm.checkUpdates(manual = true) },
             onDismiss = { showSettings = false }
@@ -338,10 +408,13 @@ fun DayScreen(vm: WorkoutViewModel, snackbar: SnackbarHostState) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsDialog(
     unit: WeightUnit,
     onUnit: (WeightUnit) -> Unit,
+    restSeconds: Int,
+    onRest: (Int) -> Unit,
     update: UpdateState,
     onCheckUpdates: () -> Unit,
     onDismiss: () -> Unit
@@ -360,6 +433,23 @@ private fun SettingsDialog(
                             selected = u == unit,
                             onClick = { onUnit(u) },
                             label = { Text(u.label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = Lime,
+                                selectedLabelColor = Color.Black,
+                                labelColor = Color.White
+                            )
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(stringResource(R.string.rest_time), color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.rest_time_desc), color = Muted, fontSize = 13.sp)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0, 60, 90, 120, 180, 240).forEach { sec ->
+                        FilterChip(
+                            selected = sec == restSeconds,
+                            onClick = { onRest(sec) },
+                            label = { Text(if (sec == 0) stringResource(R.string.off) else "%d:%02d".format(sec / 60, sec % 60)) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = Lime,
                                 selectedLabelColor = Color.Black,
@@ -591,9 +681,9 @@ private fun WeekStrip(day: LocalDate, trainingDays: Set<Long>, onSelect: (LocalD
 }
 
 @Composable
-private fun SummaryCard(groups: List<ExerciseGroup>) {
-    val setCount = groups.sumOf { it.sets.size }
-    val volumeKg = groups.sumOf { g -> g.sets.sumOf { it.weight * it.reps } }
+private fun SummaryCard(groups: List<ExerciseGroup>, onClick: () -> Unit) {
+    val setCount = groups.sumOf { it.working.size }
+    val volumeKg = groups.sumOf { g -> g.working.sumOf { it.weight * it.reps } }
     val shape = RoundedCornerShape(22.dp)
     Row(
         Modifier
@@ -601,6 +691,7 @@ private fun SummaryCard(groups: List<ExerciseGroup>) {
             .clip(shape)
             .background(CardBg)
             .border(1.dp, AccentBrush, shape)
+            .clickable(enabled = setCount > 0, onClickLabel = stringResource(R.string.summary_title), onClick = onClick)
             .padding(vertical = 18.dp)
     ) {
         BigStat(stringResource(R.string.exercises), groups.size.toString(), Modifier.weight(1f))
@@ -643,14 +734,27 @@ private fun EmptyDay() {
 }
 
 /** Kirjaamattoman sarjarivin syötteet (paino valitussa yksikössä). */
-private data class PendingInput(val weight: String, val reps: String, val weightTouched: Boolean = false)
+private data class PendingInput(val weight: String, val reps: String, val weightTouched: Boolean = false, val warmup: Boolean = false)
 
 private val Warn = Color(0xFFFFB04D)
+private val Gold = Color(0xFFFFD54F)
+
+/** Lämmittelysarjan merkki sarjanumeron paikalla. */
+@Composable
+private fun WarmupBadge(modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .size(28.dp)
+            .clip(CircleShape)
+            .background(Warn.copy(alpha = 0.18f)),
+        contentAlignment = Alignment.Center
+    ) { Text(stringResource(R.string.warmup_short), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Warn) }
+}
 
 @Composable
 private fun ExerciseCard(
     group: ExerciseGroup,
-    onLog: (reps: Int, weightKg: Double) -> Unit,
+    onLog: (reps: Int, weightKg: Double, warmup: Boolean) -> Unit,
     onUpdate: (WorkoutSet) -> Unit,
     onNote: (String) -> Unit,
     onRemove: () -> Unit,
@@ -661,13 +765,14 @@ private fun ExerciseCard(
     val failureShort = stringResource(R.string.failure_short)
     var editing by remember { mutableStateOf<Pair<Int, WorkoutSet>?>(null) }
     var editingNote by remember { mutableStateOf(false) }
-    val best = group.sets.maxByOrNull { epley(it.weight, it.reps) }
+    val working = group.working
+    val best = working.maxByOrNull { epley(it.weight, it.reps) }
     var menu by remember { mutableStateOf(false) }
     val hasTarget = group.targetSets > 0
-    val logged = group.sets.size
+    val logged = working.size
     val done = hasTarget && logged >= group.targetSets
     val topReps = maxOf(group.targetReps, group.targetRepsMax)
-    val goHeavier = done && group.targetReps > 0 && group.sets.all { it.reps >= topReps }
+    val goHeavier = done && group.targetReps > 0 && working.all { it.reps >= topReps }
 
     // Kirjaamattomat sarjarivit: ohjelman jäljellä olevat + käyttäjän lisäämät
     var extra by remember(group.exercise.id) { mutableIntStateOf(0) }
@@ -676,7 +781,7 @@ private fun ExerciseCard(
 
     /** Paino: tämän päivän viimeisin > edellisen kerran vastaava sarja > edellisen kerran viimeinen. */
     fun initialFor(n: Int): PendingInput {
-        val kg = group.sets.lastOrNull()?.weight
+        val kg = working.lastOrNull()?.weight
             ?: group.previous.getOrNull(n)?.weight
             ?: group.previous.lastOrNull()?.weight
         return PendingInput(weight = kg?.let { editable(unit.fromKg(it)) } ?: "", reps = "")
@@ -795,9 +900,13 @@ private fun ExerciseCard(
         }
         Spacer(Modifier.height(8.dp))
 
-        // Kirjatut sarjat
-        group.sets.forEachIndexed { i, s ->
+        // Kirjatut sarjat (työsarjat numeroidaan, lämmittelyt merkitään L)
+        var workNo = 0
+        group.sets.forEach { s ->
+            val no = if (s.warmup) 0 else ++workNo
+            val pr = group.prs[s.id]
             val repsColor = when {
+                s.warmup -> Muted
                 group.toFailure || s.reps == 0 -> Muted
                 group.targetReps > 0 && s.reps < group.targetReps -> Warn
                 group.targetReps > 0 && s.reps >= topReps -> Lime
@@ -807,25 +916,38 @@ private fun ExerciseCard(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable { editing = i to s }
+                    .clickable { editing = no to s }
                     .padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(AccentBrush),
-                    contentAlignment = Alignment.Center
-                ) { Icon(Icons.Filled.Check, null, tint = Color.Black, modifier = Modifier.size(16.dp)) }
+                if (s.warmup) {
+                    WarmupBadge()
+                } else {
+                    Box(
+                        Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(AccentBrush),
+                        contentAlignment = Alignment.Center
+                    ) { Icon(Icons.Filled.Check, null, tint = Color.Black, modifier = Modifier.size(16.dp)) }
+                }
                 Spacer(Modifier.width(12.dp))
                 Text(
                     wt(s.weight),
-                    color = Color.White,
+                    color = if (s.warmup) Muted else Color.White,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 16.sp,
                     modifier = Modifier.weight(1f)
                 )
+                if (pr != null) {
+                    Icon(
+                        Icons.Filled.EmojiEvents,
+                        stringResource(if (pr == PrKind.WEIGHT) R.string.pr_weight else R.string.pr_e1rm),
+                        tint = Gold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
                 Text(
                     if (s.reps == 0) failureText else stringResource(R.string.reps_count, s.reps),
                     color = repsColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold
@@ -844,14 +966,18 @@ private fun ExerciseCard(
                 val hint = repsHint(n)
                 PendingSetRow(
                     number = n + 1,
+                    warmup = input.warmup,
+                    onToggleWarmup = { pending[n] = input.copy(warmup = !input.warmup) },
                     input = input,
                     unitLabel = unit.label,
                     repsHint = hint,
                     allowEmptyReps = group.toFailure,
                     onChange = { pending[n] = it },
                     onSave = { reps, weightInUnit ->
-                        onLog(reps, unit.toKg(weightInUnit))
+                        onLog(reps, unit.toKg(weightInUnit), input.warmup)
                         pending.remove(n)
+                        // Lämmittely ei kuluta työsarjapaikkaa eikä muuta seuraavien painoja
+                        if (input.warmup) return@PendingSetRow
                         // Päivitä seuraavien koskemattomien rivien paino juuri käytettyyn
                         for (k in n + 1 until logged + slots) {
                             val cur = pending[k] ?: initialFor(k)
@@ -872,7 +998,7 @@ private fun ExerciseCard(
 
     editing?.let { (index, set) ->
         EditSetDialog(
-            number = index + 1,
+            number = index,
             set = set,
             allowEmptyReps = group.toFailure || set.reps == 0,
             onDismiss = { editing = null },
@@ -903,6 +1029,7 @@ private fun EditSetDialog(
     val unit = LocalUnit.current
     var weight by remember { mutableStateOf(editable(unit.fromKg(set.weight))) }
     var reps by remember { mutableStateOf(if (set.reps == 0) "" else set.reps.toString()) }
+    var warmup by remember { mutableStateOf(set.warmup) }
     val w = parseDecimal(weight)
     val r = reps.toIntOrNull() ?: if (reps.isBlank() && allowEmptyReps) 0 else null
     val valid = w != null && w >= 0 && r != null && (r > 0 || allowEmptyReps)
@@ -910,7 +1037,12 @@ private fun EditSetDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardBg,
-        title = { Text(stringResource(R.string.edit_set, number), fontWeight = FontWeight.Bold) },
+        title = {
+            Text(
+                if (number > 0) stringResource(R.string.edit_set, number) else stringResource(R.string.edit_warmup_set),
+                fontWeight = FontWeight.Bold
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -936,6 +1068,17 @@ private fun EditSetDialog(
                 if (allowEmptyReps) {
                     Text(stringResource(R.string.reps_empty_failure), color = Muted, fontSize = 12.sp)
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.warmup_set), color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text(stringResource(R.string.warmup_set_desc), color = Muted, fontSize = 12.sp)
+                    }
+                    Switch(
+                        checked = warmup,
+                        onCheckedChange = { warmup = it },
+                        colors = SwitchDefaults.colors(checkedTrackColor = Warn, checkedThumbColor = Color.Black)
+                    )
+                }
                 TextButton(onClick = onDelete) {
                     Icon(Icons.Outlined.Delete, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -945,7 +1088,7 @@ private fun EditSetDialog(
         },
         confirmButton = {
             Button(
-                onClick = { if (valid) onSave(set.copy(weight = unit.toKg(w!!), reps = r!!)) },
+                onClick = { if (valid) onSave(set.copy(weight = unit.toKg(w!!), reps = r!!, warmup = warmup)) },
                 enabled = valid,
                 colors = ButtonDefaults.buttonColors(containerColor = Lime, contentColor = Color.Black)
             ) { Text(stringResource(R.string.save), fontWeight = FontWeight.Bold) }
@@ -987,6 +1130,8 @@ private fun NoteDialog(title: String, initial: String, onDismiss: () -> Unit, on
 @Composable
 private fun PendingSetRow(
     number: Int,
+    warmup: Boolean,
+    onToggleWarmup: () -> Unit,
     input: PendingInput,
     unitLabel: String,
     repsHint: String,
@@ -1010,13 +1155,20 @@ private fun PendingSetRow(
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(CardBg2),
-            contentAlignment = Alignment.Center
-        ) { Text("$number", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Muted) }
+        // Numeron napautus vaihtaa työsarjan ja lämmittelysarjan välillä
+        val toggleDesc = stringResource(R.string.toggle_warmup)
+        if (warmup) {
+            WarmupBadge(Modifier.clickable(onClickLabel = toggleDesc, onClick = onToggleWarmup))
+        } else {
+            Box(
+                Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(CardBg2)
+                    .clickable(onClickLabel = toggleDesc, onClick = onToggleWarmup),
+                contentAlignment = Alignment.Center
+            ) { Text("$number", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Muted) }
+        }
         Spacer(Modifier.width(10.dp))
         OutlinedTextField(
             value = input.weight,

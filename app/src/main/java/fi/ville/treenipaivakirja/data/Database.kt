@@ -44,8 +44,13 @@ data class WorkoutSet(
     val epochDay: Long,          // LocalDate.toEpochDay()
     val reps: Int,
     val weight: Double,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    /** Lämmittelysarja: ei lasketa tavoitteisiin, ennätyksiin eikä tilastoihin. */
+    @ColumnInfo(defaultValue = "0") val warmup: Boolean = false
 )
+
+/** Liikkeen paras tulos ennen annettua päivää (ennätysten tunnistukseen). */
+data class ExerciseBest(val exerciseId: Long, val maxWeight: Double, val maxE1rm: Double)
 
 /** Treeniohjelma kirjastossa, esim. "Yläkroppa 1". */
 @Entity(tableName = "templates")
@@ -134,6 +139,19 @@ interface WorkoutDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSets(sets: List<WorkoutSet>)
 
+    @Insert
+    suspend fun insertSet(set: WorkoutSet): Long
+
+    /** Työsarjojen paras paino ja arvioitu 1RM (Epley) liikkeittäin ennen annettua päivää. */
+    @Query(
+        """
+        SELECT exerciseId, MAX(weight) AS maxWeight,
+               MAX(CASE WHEN reps <= 1 THEN weight ELSE weight * (1 + reps / 30.0) END) AS maxE1rm
+        FROM sets WHERE epochDay < :day AND warmup = 0 GROUP BY exerciseId
+        """
+    )
+    fun bestsBefore(day: Long): Flow<List<ExerciseBest>>
+
     @Delete
     suspend fun deleteSet(set: WorkoutSet)
 
@@ -155,12 +173,13 @@ interface WorkoutDao {
     @Query("SELECT DISTINCT epochDay FROM sets")
     fun trainingDays(): Flow<List<Long>>
 
-    /** Jokaisen liikkeen edellisen treenikerran sarjat ennen annettua päivää. */
+    /** Jokaisen liikkeen edellisen treenikerran työsarjat ennen annettua päivää. */
     @Query(
         """
         SELECT s.* FROM sets s
-        WHERE s.epochDay = (SELECT MAX(s2.epochDay) FROM sets s2
-                            WHERE s2.exerciseId = s.exerciseId AND s2.epochDay < :day)
+        WHERE s.warmup = 0
+          AND s.epochDay = (SELECT MAX(s2.epochDay) FROM sets s2
+                            WHERE s2.exerciseId = s.exerciseId AND s2.epochDay < :day AND s2.warmup = 0)
         ORDER BY s.createdAt
         """
     )
@@ -260,6 +279,8 @@ object Schema2 {
  * CI tarkistaa, että nämä vastaavat Roomia (ja siten että ALTER-lauseet tuottavat oikean skeeman).
  */
 object SchemaCheck {
+    const val SETS_V6 =
+        "CREATE TABLE IF NOT EXISTS `sets` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `exerciseId` INTEGER NOT NULL, `epochDay` INTEGER NOT NULL, `reps` INTEGER NOT NULL, `weight` REAL NOT NULL, `createdAt` INTEGER NOT NULL, `warmup` INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(`exerciseId`) REFERENCES `exercises`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
     const val FOOD_ENTRIES_V5 =
         "CREATE TABLE IF NOT EXISTS `food_entries` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `epochDay` INTEGER NOT NULL, `meal` INTEGER NOT NULL, `name` TEXT NOT NULL, `grams` REAL NOT NULL, `kcal100` REAL NOT NULL, `protein100` REAL NOT NULL, `carbs100` REAL NOT NULL, `fat100` REAL NOT NULL, `fineliId` INTEGER, `createdAt` INTEGER NOT NULL)"
     const val IDX_FOOD_ENTRIES_DAY_V5 =
@@ -274,6 +295,13 @@ object SchemaCheck {
         "CREATE TABLE IF NOT EXISTS `template_exercises` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `templateId` INTEGER NOT NULL, `exerciseId` INTEGER NOT NULL, `position` INTEGER NOT NULL, `targetSets` INTEGER NOT NULL, `targetReps` INTEGER NOT NULL, `targetRepsMax` INTEGER NOT NULL DEFAULT 0, `toFailure` INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(`templateId`) REFERENCES `templates`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , FOREIGN KEY(`exerciseId`) REFERENCES `exercises`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
     const val DAY_EXERCISES_V4 =
         "CREATE TABLE IF NOT EXISTS `day_exercises` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `epochDay` INTEGER NOT NULL, `exerciseId` INTEGER NOT NULL, `position` INTEGER NOT NULL, `targetSets` INTEGER NOT NULL, `targetReps` INTEGER NOT NULL, `targetRepsMax` INTEGER NOT NULL DEFAULT 0, `toFailure` INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(`exerciseId`) REFERENCES `exercises`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+}
+
+/** v5 -> v6: lämmittelysarjat. */
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `sets` ADD COLUMN `warmup` INTEGER NOT NULL DEFAULT 0")
+    }
 }
 
 /** v4 -> v5: ravintopäiväkirja (kirjatut ruoat ja omat ruoat). */
@@ -331,7 +359,7 @@ abstract class AppDatabase : RoomDatabase() {
 
     companion object {
         /** Nykyinen skeemaversio. Nosta tätä ja lisää migraatio, kun tauluja muutetaan. */
-        const val VERSION = 5
+        const val VERSION = 6
 
         @Volatile private var instance: AppDatabase? = null
 
@@ -347,7 +375,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "treenit.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { instance = it }
             }
     }
 }

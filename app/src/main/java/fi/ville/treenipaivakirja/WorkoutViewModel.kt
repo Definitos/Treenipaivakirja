@@ -11,12 +11,15 @@ import androidx.room.withTransaction
 import fi.ville.treenipaivakirja.data.AppDatabase
 import fi.ville.treenipaivakirja.data.DayExercise
 import fi.ville.treenipaivakirja.data.Exercise
+import fi.ville.treenipaivakirja.data.ExerciseBest
 import fi.ville.treenipaivakirja.data.Template
 import fi.ville.treenipaivakirja.data.TemplateExercise
 import fi.ville.treenipaivakirja.data.WorkoutSet
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -25,6 +28,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.LocalDate
 
 /** Päivän yksi liike: kirjatut sarjat, tavoite ja edellisen kerran sarjat. */
@@ -35,8 +39,40 @@ data class ExerciseGroup(
     val targetReps: Int,
     val targetRepsMax: Int,
     val toFailure: Boolean,
-    val previous: List<WorkoutSet>
-)
+    val previous: List<WorkoutSet>,
+    /** Päivän ennätyssarjat: sarjan id -> ennätyksen laji. */
+    val prs: Map<Long, PrKind> = emptyMap()
+) {
+    /** Työsarjat (ilman lämmittelyjä). */
+    val working: List<WorkoutSet> get() = sets.filter { !it.warmup }
+}
+
+enum class PrKind { WEIGHT, E1RM }
+
+/** Ilmoitus juuri kirjatusta ennätyksestä. */
+data class PrEvent(val exercise: String, val kind: PrKind, val weight: Double, val reps: Int)
+
+/**
+ * Merkitsee päivän sarjoista ennätykset: paino tai arvioitu 1RM ylittää kaikki aiemmat
+ * työsarjat (myös saman päivän aiemmat). Ensimmäisellä kerralla ei ennätyksiä, koska vertailukohtaa ei ole.
+ */
+fun findPrs(sets: List<WorkoutSet>, best: ExerciseBest?): Map<Long, PrKind> {
+    if (best == null) return emptyMap()
+    var w = best.maxWeight
+    var e = best.maxE1rm
+    val out = mutableMapOf<Long, PrKind>()
+    for (s in sets) {
+        if (s.warmup || s.weight <= 0) continue
+        val se = epley(s.weight, s.reps)
+        when {
+            s.weight > w + 1e-6 -> out[s.id] = PrKind.WEIGHT
+            s.reps > 0 && se > e + 1e-6 -> out[s.id] = PrKind.E1RM
+        }
+        w = maxOf(w, s.weight)
+        e = maxOf(e, se)
+    }
+    return out
+}
 
 /** Yhden liikkeen yhden päivän yhteenveto historiakäyrää varten. */
 data class DayStat(
@@ -98,6 +134,19 @@ class WorkoutViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putString("unit", u.name).apply()
     }
 
+    /** Lepoaika sekunteina sarjan kuittauksen jälkeen, 0 = pois. */
+    val restSeconds = MutableStateFlow(prefs.getInt("rest_seconds", 90))
+
+    fun setRestSeconds(sec: Int) {
+        restSeconds.value = sec
+        prefs.edit().putInt("rest_seconds", sec).apply()
+    }
+
+    /** Onko ilmoituslupaa jo pyydetty (pyydetään kerran, ensimmäisellä lepoajalla). */
+    var notificationAsked: Boolean
+        get() = prefs.getBoolean("notif_asked", false)
+        set(v) { prefs.edit().putBoolean("notif_asked", v).apply() }
+
     // ---------- Päivitykset ----------
     private val currentRun = runCatching { UpdateChecker.currentRun(app) }.getOrDefault(Int.MAX_VALUE)
     val updateState = MutableStateFlow<UpdateState>(UpdateState.Idle)
@@ -137,8 +186,10 @@ class WorkoutViewModel(app: Application) : AndroidViewModel(app) {
                 dao.dayExercises(day),
                 dao.setsForDay(day),
                 dao.previousSessions(day),
-                dao.exercises()
-            ) { planned, sets, prev, exList ->
+                dao.exercises(),
+                dao.bestsBefore(day)
+            ) { planned, sets, prev, exList, bests ->
+                val bestBy = bests.associateBy { it.exerciseId }
                 val byId = exList.associateBy { it.id }
                 val setsBy = sets.groupBy { it.exerciseId }
                 val prevBy = prev.groupBy { it.exerciseId }
@@ -154,7 +205,8 @@ class WorkoutViewModel(app: Application) : AndroidViewModel(app) {
                             targetReps = plannedBy[id]?.targetReps ?: 0,
                             targetRepsMax = plannedBy[id]?.targetRepsMax ?: 0,
                             toFailure = plannedBy[id]?.toFailure ?: false,
-                            previous = prevBy[id].orEmpty()
+                            previous = prevBy[id].orEmpty(),
+                            prs = findPrs(setsBy[id].orEmpty(), bestBy[id])
                         )
                     }
                 }
@@ -184,13 +236,22 @@ class WorkoutViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Juuri kirjatut ennätykset (näytetään ilmoituksena). */
+    val prEvents = MutableSharedFlow<PrEvent>(extraBufferCapacity = 4)
+
     /** Yksittäisen sarjan kirjaus suoraan liikekortista (paino kiloina, reps 0 = uupumukseen, ei laskettu). */
-    fun logSet(exerciseId: Long, reps: Int, weightKg: Double) {
+    fun logSet(exerciseId: Long, reps: Int, weightKg: Double, warmup: Boolean = false) {
         if (reps < 0 || weightKg < 0) return
         viewModelScope.launch {
-            dao.insertSets(listOf(
-                WorkoutSet(exerciseId = exerciseId, epochDay = selectedDay.value.toEpochDay(), reps = reps, weight = weightKg)
-            ))
+            val id = dao.insertSet(
+                WorkoutSet(exerciseId = exerciseId, epochDay = selectedDay.value.toEpochDay(), reps = reps, weight = weightKg, warmup = warmup)
+            )
+            if (warmup) return@launch
+            // Odota että päivänäkymä sisältää sarjan, ja tarkista oliko se ennätys
+            val group = withTimeoutOrNull(3_000) {
+                dayGroups.first { gs -> gs.any { g -> g.sets.any { it.id == id } } }
+            }?.firstOrNull { g -> g.sets.any { it.id == id } } ?: return@launch
+            group.prs[id]?.let { prEvents.tryEmit(PrEvent(group.exercise.name, it, weightKg, reps)) }
         }
     }
 
@@ -231,10 +292,10 @@ class WorkoutViewModel(app: Application) : AndroidViewModel(app) {
         val items = groups.map { g ->
             val reps = when {
                 g.targetReps > 0 -> g.targetReps
-                g.sets.isNotEmpty() -> g.sets.groupingBy { it.reps }.eachCount().maxBy { it.value }.key
+                g.working.isNotEmpty() -> g.working.groupingBy { it.reps }.eachCount().maxBy { it.value }.key
                 else -> 10
             }
-            DraftItem(newKey(), g.exercise.name, maxOf(g.sets.size, g.targetSets, 1), reps, maxOf(reps, g.targetRepsMax), g.toFailure)
+            DraftItem(newKey(), g.exercise.name, maxOf(g.working.size, g.targetSets, 1), reps, maxOf(reps, g.targetRepsMax), g.toFailure)
         }
         saveTemplate(TemplateDraft(null, name, items))
     }
@@ -293,7 +354,7 @@ class WorkoutViewModel(app: Application) : AndroidViewModel(app) {
         }.state(emptyList())
 
     private fun toDayStats(sets: List<WorkoutSet>): List<DayStat> =
-        sets.groupBy { it.epochDay }
+        sets.filter { !it.warmup }.groupBy { it.epochDay }
             .map { (day, s) ->
                 DayStat(
                     epochDay = day,
